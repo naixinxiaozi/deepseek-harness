@@ -81,6 +81,15 @@ export async function exchangeEnterpriseCredentials(
   signal: AbortSignal,
 ): Promise<string> {
   const url = parseUrl(config.loginUrl, config.allowLoopbackHttp)
+  const startedAt = Date.now()
+  console.info('[enterprise-account] login request', {
+    url: url.href,
+    username,
+    usernameField: config.usernameField,
+    passwordField: config.passwordField,
+    passwordLength: password.length,
+    passwordTrimmedLength: password.trim().length,
+  })
   let response: Response
   try {
     response = await fetch(url, {
@@ -95,11 +104,26 @@ export async function exchangeEnterpriseCredentials(
     })
   } catch (error) {
     if (signal.aborted) throw error
+    console.warn('[enterprise-account] login transport failed', {
+      durationMs: Date.now() - startedAt,
+      name: error instanceof Error ? error.name : typeof error,
+      message: error instanceof Error ? error.message : 'non-Error rejection',
+    })
     throw new EnterpriseAuthError('enterprise login request failed', 'network', { cause: error })
   }
+  console.info('[enterprise-account] login response', {
+    status: response.status,
+    ok: response.ok,
+    durationMs: Date.now() - startedAt,
+  })
   if (!response.ok) {
     const signInCode: SignInErrorCode = response.status === 401 || response.status === 403 ? 'network' : 'protocol'
     await response.body?.cancel()
+    console.warn('[enterprise-account] login rejected', {
+      status: response.status,
+      signInCode,
+      durationMs: Date.now() - startedAt,
+    })
     throw new EnterpriseAuthError(
       `enterprise login responded ${String(response.status)}`,
       signInCode,

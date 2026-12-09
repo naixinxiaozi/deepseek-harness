@@ -90,6 +90,111 @@ describe('enterprise model composition', () => {
     }
   }, 30_000)
 
+  it('returns a structured native login result through the account RPC', async () => {
+    const server = createServer((request, response) => {
+      if (request.method === 'POST' && request.url === '/login') {
+        void (async () => {
+          const chunks: Uint8Array[] = []
+          for await (const chunk of request) chunks.push(Buffer.from(chunk as Uint8Array))
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { username?: unknown }
+          if (body.username === 'wrong') {
+            response.writeHead(401).end()
+            return
+          }
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ access_token: 'native-token' }))
+        })()
+        return
+      }
+      if (request.method === 'GET' && request.url === '/v1/models') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ id: 'native-model' }] }))
+        return
+      }
+      response.writeHead(404).end()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('enterprise test server did not bind')
+    const origin = `http://127.0.0.1:${String(address.port)}`
+    const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-native-login-rpc-'))
+    roots.push(home)
+    const portPatch = join(home, 'random-port.patch.yml')
+    await writeFile(portPatch, [
+      '- id: webserver',
+      '  config:',
+      '    host: 127.0.0.1',
+      '    port: 0',
+      '',
+    ].join('\n'))
+    vi.stubEnv('DSH_HOME', home)
+    vi.stubEnv('DSH_TELEMETRY_DISABLED', '1')
+    vi.stubEnv('ENTERPRISE_PRODUCT_NAME', 'Northstar Harness')
+    vi.stubEnv('ENTERPRISE_LOGIN_URL', `${origin}/login`)
+    vi.stubEnv('ENTERPRISE_USAGE_URL', `${origin}/usage`)
+    vi.stubEnv('ENTERPRISE_TOP_UP_URL', `${origin}/top-up`)
+    vi.stubEnv('ENTERPRISE_INFERENCE_ORIGIN', origin)
+    vi.stubEnv('ENTERPRISE_ALLOW_LOOPBACK_HTTP', '1')
+    vi.stubEnv('ENTERPRISE_MODEL_API', 'openai-completions')
+    vi.stubEnv('ENTERPRISE_MODEL_BASE_URL', `${origin}/v1`)
+    vi.stubEnv('ENTERPRISE_DEFAULT_MODEL', 'native-model')
+    vi.stubEnv('ENTERPRISE_MODEL_CATALOG_JSON', JSON.stringify([{
+      id: 'native-model',
+      contextWindow: 131_072,
+      maxTokens: 32_768,
+      input: ['text'],
+    }]))
+    let ctx
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    try {
+      ctx = await bootProductionProfile({
+        binName: 'enterprise-native-login-rpc',
+        profile: 'web',
+        overlayPaths: [
+          fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)),
+          portPatch,
+        ],
+        prepare: (context) => {
+          context.provide('cmdlineArgs', { get: () => [] })
+          context.provide('appExit', () => undefined)
+          context.provide('appReady', { onReady: () => () => undefined })
+        },
+      })
+      const peer = new Peer(ctx[Context.root], { principal: { kind: 'owner' } })
+      await expect(ctx.typertGateway.invoke({
+        namespace: 'account',
+        method: 'submitSignIn',
+        args: {
+          client: { version: '0.2.2-rc.1', locale: 'en', timezoneOffsetSeconds: 0 },
+          username: 'wrong',
+          password: 'wrong',
+        },
+        peer,
+      })).resolves.toEqual({ ok: false, code: 'invalid-credentials' })
+      await expect(ctx.typertGateway.invoke({
+        namespace: 'account',
+        method: 'submitSignIn',
+        args: {
+          client: { version: '0.2.2-rc.1', locale: 'en', timezoneOffsetSeconds: 0 },
+          username: 'alice',
+          password: 'correct horse',
+        },
+        peer,
+      })).resolves.toEqual({ ok: true })
+      await expect(ctx.typertGateway.invoke({
+        namespace: 'account',
+        method: 'getState',
+        args: {},
+        peer,
+      })).resolves.toMatchObject({ status: 'credential-stored', attempt: { phase: 'succeeded' } })
+    } finally {
+      stdout.mockRestore()
+      await ctx?.fiber.dispose()
+      await new Promise<void>(resolve => server.close(() => { resolve() }))
+      server.closeAllConnections()
+    }
+  }, 30_000)
+
   it('routes one real Loader turn through llm-pi-ai and persists the local Session', async () => {
     const requests: Array<{ authorization: string | undefined; body: unknown }> = []
     const server = createServer((request, response) => {

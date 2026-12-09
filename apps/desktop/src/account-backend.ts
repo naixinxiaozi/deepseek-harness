@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { parseRemoteStreamServerMessage, REMOTE_STREAM_MUX_PATH } from '@deepseek-ai/dsh-api-gateway/stream-protocol'
 import type { AccountClientMetadata, AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-account/types'
+import type { WelcomeSubmitResult } from './welcome-api.ts'
+
+type WelcomeSubmitFailureCode = Extract<WelcomeSubmitResult, { readonly ok: false }>['code']
 
 /** Authenticated unary caller shared with native onboarding. */
 export type AccountInvoke = (request: { namespace: string; method: string; args: Record<string, unknown> }) => Promise<unknown>
@@ -53,6 +56,19 @@ function validateBrowserDestination(value: string): void {
   }
 }
 
+/** Decode the structured native enterprise sign-in result. */
+function submitResult(value: unknown): WelcomeSubmitResult {
+  if (typeof value !== 'object' || value === null || !('ok' in value) || typeof value.ok !== 'boolean') {
+    throw new Error('desktop account: invalid submit result')
+  }
+  if (value.ok) return { ok: true }
+  if (!('code' in value)
+    || !['invalid-credentials', 'network', 'protocol', 'expired', 'unknown'].includes(String(value.code))) {
+    throw new Error('desktop account: invalid submit error code')
+  }
+  return { ok: false, code: value.code as WelcomeSubmitFailureCode }
+}
+
 /** Native account operations and explicitly owned stream lifetime. */
 export interface DesktopAccountBackend {
   /** @returns current account snapshot. */
@@ -65,7 +81,7 @@ export interface DesktopAccountBackend {
    * @param password - user-entered enterprise password.
    * @returns the signed-in account snapshot.
    */
-  submit(client: AccountClientMetadata, username: string, password: string): Promise<AccountView>
+  submit(client: AccountClientMetadata, username: string, password: string): Promise<WelcomeSubmitResult>
   /** @param id - attempt to cancel. @returns cancellation or completed commit state. */
   cancel(id: SignInAttemptId): Promise<AccountView>
   /** @param client - this window's identity. @returns state after local sign-out. */
@@ -96,7 +112,9 @@ export function desktopAccountBackend(origin: string, invoke: AccountInvoke, coo
   return {
     state: () => call('getState'),
     start: client => call('startSignIn', { client, callbackOrigin: new URL(origin).origin, loginSource: 'desktop' }),
-    submit: (client, username, password) => call('submitSignIn', { client, username, password }),
+    submit: async (client, username, password) => submitResult(await invoke({
+      namespace: 'account', method: 'submitSignIn', args: { client, username, password },
+    })),
     cancel: attemptId => call('cancelSignIn', { attemptId }), signOut: client => call('signOut', { client }),
     watch(listener, failed, expired, onAnalyticsEnabledChanged) {
       let closed = false

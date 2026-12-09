@@ -56,20 +56,22 @@ function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    console.log('start login')
     if (busyRef.current) return
     const user = username.trim()
     if (user === '' || password === '') {
       setError(m.welcomeEnterpriseBlank)
       return
     }
+    console.info('[desktop-welcome] enterprise submit start', {
+      username: user,
+      passwordLength: password.length,
+    })
     busyRef.current = true
     setBusy(true)
     setError('')
     try {
-      console.log('start login1')
       const result = await api.submitSignIn(user, password)
-      console.log('login result', JSON.stringify(result))
+      console.info('[desktop-welcome] enterprise submit ok?: ', result.ok)
       if (!mounted.current) return
       if (result.ok) {
         setPassword('')

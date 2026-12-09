@@ -26,13 +26,15 @@ import {
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { EnterpriseAuthError, exchangeEnterpriseCredentials, revokeEnterpriseToken } from './protocol.ts'
 import { renderEnterpriseLoginPage } from './login-page.ts'
+import type { EnterpriseSignInResult } from './types.ts'
 
 export { EnterpriseAuthError } from './protocol.ts'
 export { renderEnterpriseLoginPage } from './login-page.ts'
 export type { EnterpriseAuthConfig } from './config.ts'
+export type { EnterpriseSignInResult } from './types.ts'
 
 /** Stable plugin name. */
 export const name = 'enterprise-account'
@@ -339,14 +341,20 @@ export class EnterpriseAccount extends TypertRemoteService {
    * @param client - requesting UI identity and locale.
    * @param username - user-entered enterprise username.
    * @param password - user-entered password held only for the exchange.
-   * @returns the account state after a successful exchange and model refresh.
-   * @throws {EnterpriseAuthError} with the mapped sign-in code.
+   * @returns the structured sign-in outcome after exchange and model refresh.
    */
+  @Remote
   async submitSignIn(
     client: AccountClientMetadata,
     username: string,
     password: string,
-  ): Promise<AccountView> {
+  ): Promise<EnterpriseSignInResult> {
+    console.info('[enterprise-account] native submit start', {
+      locale: client.locale,
+      username,
+      usernameLength: username.length,
+      passwordLength: password.length,
+    })
     if (this.enterpriseClosed) throw new EnterpriseAuthError('enterprise account is disposed', 'protocol')
     const current = this.enterpriseAttempt
     if (current !== undefined
@@ -370,15 +378,35 @@ export class EnterpriseAccount extends TypertRemoteService {
       await this.ctx.credentials.set(ENTERPRISE_LLM_TOKEN, token)
       await this.refreshEnterpriseModels()
       this.updateAttempt(attempt, { phase: 'succeeded' })
-      return await this.getState()
+      console.info('[enterprise-account] native submit succeeded', { username })
+      return { ok: true }
     } catch (error) {
       if (attempt.controller.signal.aborted) {
         this.updateAttempt(attempt, { phase: 'cancelled', authorizeUrl: undefined })
-        throw error
+        console.warn('[enterprise-account] native submit aborted', { username })
+        return { ok: false, code: 'expired' }
       }
       const signInCode = error instanceof EnterpriseAuthError ? error.signInCode : 'protocol'
       this.updateAttempt(attempt, { phase: 'failed', authorizeUrl: undefined, errorCode: signInCode })
-      throw error
+      const result: EnterpriseSignInResult = {
+        ok: false,
+        code: error instanceof EnterpriseAuthError
+          ? error.status === 401 || error.status === 403 ? 'invalid-credentials'
+            : error.signInCode === 'network' ? 'network'
+              : error.signInCode === 'expired' ? 'expired'
+                : error.signInCode === 'protocol' ? 'protocol'
+                  : 'unknown'
+          : 'unknown',
+      }
+      console.warn('[enterprise-account] native submit failed', {
+        username,
+        code: result.code,
+        signInCode,
+        status: error instanceof EnterpriseAuthError ? error.status : undefined,
+        name: error instanceof Error ? error.name : typeof error,
+        message: error instanceof Error ? error.message : 'non-Error rejection',
+      })
+      return result
     } finally {
       void attempt.disposeRoute()
     }
@@ -689,6 +717,7 @@ export class EnterpriseAccount extends TypertRemoteService {
     } | undefined
     if (llm === undefined || settings === undefined) return
     try {
+      console.info('[enterprise-account] model refresh start', { provider: 'enterprise', settingsNs: 'llm-pi-ai' })
       const models = await llm.discoverModels('llm-pi-ai', { provider: 'enterprise' })
       const entries = models.map(model => ({
         id: model.id,
@@ -700,6 +729,10 @@ export class EnterpriseAccount extends TypertRemoteService {
         },
       }))
       await settings.update('llm-pi-ai', { providers: { enterprise: { models: entries } } })
+      console.info('[enterprise-account] model refresh succeeded', {
+        provider: 'enterprise',
+        models: models.map(model => model.id),
+      })
       const first = models[0]
       if (first !== undefined) {
         const agentDefault = this.ctx.get('agentDefaultModel') as {
@@ -710,11 +743,19 @@ export class EnterpriseAccount extends TypertRemoteService {
         if (agentDefault !== undefined && current !== undefined
           && (current.provider !== 'enterprise' || !models.some(model => model.id === current.model))) {
           await agentDefault.saveSelection({ provider: 'enterprise', model: first.id })
+          console.info('[enterprise-account] default model updated', {
+            previous: current.model,
+            model: first.id,
+          })
         }
       }
     } catch (error) {
       this.ctx.logger.warn('[enterprise-account] model refresh failed')
       this.ctx.logger.warn(error)
+      console.warn('[enterprise-account] model refresh failure', {
+        name: error instanceof Error ? error.name : typeof error,
+        message: error instanceof Error ? error.message : 'non-Error rejection',
+      })
     }
   }
 

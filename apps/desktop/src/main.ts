@@ -282,18 +282,6 @@ function platformLoginUrl(authorizeUrl: string): string {
   return url.href
 }
 
-/** Map a Host enterprise sign-in failure to the native login form's safe code. */
-function enterpriseSubmitCode(error: unknown): Extract<WelcomeSubmitResult, { readonly ok: false }>['code'] {
-  if (typeof error !== 'object' || error === null) return 'unknown'
-  const candidate = error as { readonly signInCode?: unknown; readonly status?: unknown }
-  if (candidate.signInCode === 'protocol') return 'protocol'
-  if (candidate.signInCode === 'expired') return 'expired'
-  if (candidate.signInCode === 'network') {
-    return candidate.status === 401 || candidate.status === 403 ? 'invalid-credentials' : 'network'
-  }
-  return 'unknown'
-}
-
 function createWindow(preload: string, show = false, primary = false): BrowserWindow {
   const window = new BrowserWindow({
     width: 1280,
@@ -1470,11 +1458,16 @@ async function main(): Promise<void> {
         submitSignIn: async (username, password): Promise<WelcomeSubmitResult> => {
           if (welcomeBackend === undefined) return { ok: false, code: 'unknown' }
           try {
-            await welcomeBackend.account.submit(desktopClientMetadata(locale.id), username, password)
-            return { ok: true }
-          } catch (error) {
-            const code = enterpriseSubmitCode(error)
-            return { ok: false, code }
+            const result = await welcomeBackend.account.submit(desktopClientMetadata(locale.id), username, password)
+            console.info('[desktop] enterprise submit result', { username, result })
+            return result
+          } catch (_rpcFailure) {
+            console.warn('[desktop] enterprise submit RPC failed', {
+              username,
+              name: _rpcFailure instanceof Error ? _rpcFailure.name : typeof _rpcFailure,
+              message: _rpcFailure instanceof Error ? _rpcFailure.message : 'non-Error rejection',
+            })
+            return { ok: false, code: 'unknown' }
           }
         },
         saveApiKey: async (apiKey) => {

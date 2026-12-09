@@ -7,7 +7,7 @@ import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
 import type { AccountClientMetadata } from '@deepseek-ai/dsh-deepseek-account/types'
 import { afterEach, describe, expect, it } from 'vitest'
-import EnterpriseAccount, { ENTERPRISE_LLM_TOKEN, type Config } from '../src/index.ts'
+import EnterpriseAccount, { ENTERPRISE_LLM_TOKEN, type Config, type EnterpriseSignInResult } from '../src/index.ts'
 
 const client: AccountClientMetadata = {
   version: '0.2.2-rc.1',
@@ -140,11 +140,13 @@ describe('EnterpriseAccount', () => {
   it('submits enterprise credentials directly without a browser route', async () => {
     const f = await fixture()
     const submitSignIn = (f.account as unknown as {
-      submitSignIn(client: AccountClientMetadata, username: string, password: string): Promise<ReturnType<typeof f.account.getState>>
+      submitSignIn(client: AccountClientMetadata, username: string, password: string): Promise<EnterpriseSignInResult>
     }).submitSignIn.bind(f.account)
-    const started = await submitSignIn(client, 'alice', 'correct horse')
-    expect(started.status).toBe('credential-stored')
-    expect(started.attempt?.phase).toBe('succeeded')
+    await expect(submitSignIn(client, 'alice', 'correct horse')).resolves.toEqual({ ok: true })
+    await expect(f.account.getState()).resolves.toMatchObject({
+      status: 'credential-stored',
+      attempt: { phase: 'succeeded' },
+    })
     await expect(f.credentials.resolve(ENTERPRISE_LLM_TOKEN)).resolves.toMatchObject({ value: 'token-1' })
   })
 
