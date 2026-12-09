@@ -56,6 +56,7 @@ function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
+    console.log('start login')
     if (busyRef.current) return
     const user = username.trim()
     if (user === '' || password === '') {
@@ -66,7 +67,9 @@ function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
     setBusy(true)
     setError('')
     try {
+      console.log('start login1')
       const result = await api.submitSignIn(user, password)
+      console.log('login result', JSON.stringify(result))
       if (!mounted.current) return
       if (result.ok) {
         setPassword('')
@@ -92,8 +95,6 @@ function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
     <main className="welcome" aria-labelledby="welcome-heading">
       <div className="brand" role="img" aria-label={m.welcomeBrand}>{m.welcomeBrand}</div>
       <div id="tagline" className="tagline">
-        <h1 id="welcome-heading"><span>{m.welcomeTaglineBefore}</span><em>{m.welcomeTaglineBrand}</em><span>{m.welcomeTaglineAfter}</span></h1>
-        <p id="welcome-description">{m.welcomeDescription}</p>
       </div>
       <form id="enterprise-login-form" className="key-form" noValidate onSubmit={(event) => { void submit(event) }} aria-busy={busy}>
         <header className="key-heading"><h1 id="enterprise-login-title">{m.welcomeEnterpriseTitle}</h1></header>
