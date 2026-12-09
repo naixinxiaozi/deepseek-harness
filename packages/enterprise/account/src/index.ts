@@ -109,10 +109,13 @@ function clientOrigin(value: string): URL {
   return url
 }
 
-function browserDestination(value: string): string {
+function browserDestination(value: string, allowLoopbackHttp: boolean): string {
   const url = new URL(value)
-  if (url.protocol !== 'https:' || url.username || url.password) {
-    throw new Error('enterprise account: account links must be HTTPS URLs without credentials')
+  const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+  const permitted = url.protocol === 'https:'
+    || (allowLoopbackHttp && url.protocol === 'http:' && loopback)
+  if (!permitted || url.username || url.password) {
+    throw new Error('enterprise account: account links must use HTTPS or permitted loopback HTTP without credentials')
   }
   return url.href
 }
@@ -164,8 +167,8 @@ export class EnterpriseAccount extends TypertRemoteService {
   constructor(ctx: Context, config: Config) {
     super(ctx, 'deepseekAccount', { namespace: 'account' })
     this.enterpriseConfig = Config(config)
-    this.enterpriseUsageUrl = browserDestination(this.enterpriseConfig.usageUrl)
-    this.enterpriseTopUpUrl = browserDestination(this.enterpriseConfig.topUpUrl)
+    this.enterpriseUsageUrl = browserDestination(this.enterpriseConfig.usageUrl, this.enterpriseConfig.allowLoopbackHttp)
+    this.enterpriseTopUpUrl = browserDestination(this.enterpriseConfig.topUpUrl, this.enterpriseConfig.allowLoopbackHttp)
     const inference = new URL(this.enterpriseConfig.inferenceOrigin)
     if (!['http:', 'https:'].includes(inference.protocol) || inference.username || inference.password
       || inference.pathname !== '/' || inference.search || inference.hash) {
@@ -207,6 +210,10 @@ export class EnterpriseAccount extends TypertRemoteService {
     }, 'enterprise account lifetime')
   }
 
+  /**
+   * Read enterprise credential presence and the latest login attempt.
+   * @returns a credential-free account snapshot and configured account links.
+   */
   async getState(): Promise<AccountView> {
     const info = await this.ctx.credentials.describe(ENTERPRISE_LLM_TOKEN)
     return {
@@ -216,18 +223,39 @@ export class EnterpriseAccount extends TypertRemoteService {
     }
   }
 
+  /**
+   * Return no enterprise profile details.
+   * @param _client - requesting UI identity, unused by this provider.
+   * @returns null because the enterprise service owns profile presentation.
+   */
   getProfile(_client: AccountClientMetadata): Promise<AccountDetails['profile'] | null> {
     return Promise.resolve(null)
   }
 
+  /**
+   * Return no enterprise wallet details.
+   * @param _client - requesting UI identity, unused by this provider.
+   * @returns null because the enterprise service owns balance presentation.
+   */
   getBalance(_client: AccountClientMetadata): Promise<AccountDetails['balance'] | null> {
     return Promise.resolve(null)
   }
 
+  /**
+   * Return no enterprise account notifications.
+   * @param _client - requesting UI identity, unused by this provider.
+   * @returns null because this provider has no notification feed.
+   */
   getNotifications(_client: AccountClientMetadata): Promise<AccountNotificationBatch | null> {
     return Promise.resolve(null)
   }
 
+  /**
+   * Return no enterprise notification content.
+   * @param _id - notification identifier, unused by this provider.
+   * @param _client - requesting UI identity, unused by this provider.
+   * @returns null because this provider has no notification feed.
+   */
   getNotificationContent(
     _id: AccountNotificationId,
     _client: AccountClientMetadata,
@@ -235,6 +263,13 @@ export class EnterpriseAccount extends TypertRemoteService {
     return Promise.resolve(null)
   }
 
+  /**
+   * Decline notification-event reporting.
+   * @param _id - notification identifier, unused by this provider.
+   * @param _event - interaction event, unused by this provider.
+   * @param _client - requesting UI identity, unused by this provider.
+   * @returns false because this provider has no notification feed.
+   */
   reportNotificationEvent(
     _id: AccountNotificationId,
     _event: AccountNotificationEvent,
@@ -243,6 +278,13 @@ export class EnterpriseAccount extends TypertRemoteService {
     return Promise.resolve(false)
   }
 
+  /**
+   * Create or join the enterprise username and password login attempt.
+   * @param client - requesting UI identity and locale.
+   * @param callbackOrigin - loopback Host origin that serves the login form.
+   * @param _loginSource - initiating Desktop or Web surface.
+   * @returns the current account state and login attempt.
+   */
   async startSignIn(
     client: AccountClientMetadata,
     callbackOrigin: string,
@@ -292,6 +334,61 @@ export class EnterpriseAccount extends TypertRemoteService {
     return this.getState()
   }
 
+  /**
+   * Exchange one username and password without serving a browser login page.
+   * @param client - requesting UI identity and locale.
+   * @param username - user-entered enterprise username.
+   * @param password - user-entered password held only for the exchange.
+   * @returns the account state after a successful exchange and model refresh.
+   * @throws {EnterpriseAuthError} with the mapped sign-in code.
+   */
+  async submitSignIn(
+    client: AccountClientMetadata,
+    username: string,
+    password: string,
+  ): Promise<AccountView> {
+    if (this.enterpriseClosed) throw new EnterpriseAuthError('enterprise account is disposed', 'protocol')
+    const current = this.enterpriseAttempt
+    if (current !== undefined
+      && !['succeeded', 'cancelled', 'expired', 'failed'].includes(current.view.phase)) {
+      current.controller.abort()
+      void current.disposeRoute()
+    }
+    const attempt = this.directAttempt(client)
+    this.enterpriseAttempt = attempt
+    this.notifyChanged('snapshot')
+    try {
+      this.updateAttempt(attempt, { phase: 'exchanging' })
+      const token = await exchangeEnterpriseCredentials(
+        this.enterpriseConfig,
+        username,
+        password,
+        attempt.controller.signal,
+      )
+      attempt.controller.signal.throwIfAborted()
+      this.updateAttempt(attempt, { phase: 'committing' })
+      await this.ctx.credentials.set(ENTERPRISE_LLM_TOKEN, token)
+      await this.refreshEnterpriseModels()
+      this.updateAttempt(attempt, { phase: 'succeeded' })
+      return await this.getState()
+    } catch (error) {
+      if (attempt.controller.signal.aborted) {
+        this.updateAttempt(attempt, { phase: 'cancelled', authorizeUrl: undefined })
+        throw error
+      }
+      const signInCode = error instanceof EnterpriseAuthError ? error.signInCode : 'protocol'
+      this.updateAttempt(attempt, { phase: 'failed', authorizeUrl: undefined, errorCode: signInCode })
+      throw error
+    } finally {
+      void attempt.disposeRoute()
+    }
+  }
+
+  /**
+   * Cancel the named login attempt and wait for any started commit to settle.
+   * @param id - login attempt to cancel.
+   * @returns the account state after cancellation or commit.
+   */
   async cancelSignIn(id: SignInAttemptId): Promise<AccountView> {
     const attempt = this.enterpriseAttempt
     if (attempt?.id === id) {
@@ -305,6 +402,11 @@ export class EnterpriseAccount extends TypertRemoteService {
     return this.getState()
   }
 
+  /**
+   * Remove the local enterprise token and revoke it in the background.
+   * @param _client - requesting UI identity, unused by this provider.
+   * @returns the signed-out account state.
+   */
   signOut(_client: AccountClientMetadata): Promise<AccountView> {
     this.enterpriseRemoving ??= (async () => {
       const current = await this.ctx.credentials.resolve(ENTERPRISE_LLM_TOKEN)
@@ -352,6 +454,11 @@ export class EnterpriseAccount extends TypertRemoteService {
     }
   }
 
+  /**
+   * Remove a token rejected by the enterprise inference service.
+   * @param token - rejected token value; a different stored token is retained.
+   * @returns after local removal and signed-out publication.
+   */
   async rejectToken(token: string): Promise<void> {
     const current = await this.ctx.credentials.resolve(ENTERPRISE_LLM_TOKEN)
     if (current?.value !== token) return
@@ -361,14 +468,28 @@ export class EnterpriseAccount extends TypertRemoteService {
     this.notifyChanged('snapshot')
   }
 
+  /**
+   * Return no platform session.
+   * @returns null because enterprise authentication does not use Platform sessions.
+   */
   getPlatformSession(): Promise<PlatformSession | null> {
     return Promise.resolve(null)
   }
 
+  /**
+   * Read the local operating-system identity used for account requests.
+   * @returns the OS version, without a stable device or enterprise user identifier.
+   */
   getDeviceIdentity(): Promise<{ deviceId?: string; userId?: AccountUserId; osVersion: string }> {
     return Promise.resolve({ osVersion: `${platform()} ${release()}` })
   }
 
+  /**
+   * Stream enterprise account state and credential changes.
+   * @param signal - subscription lifetime.
+   * @param _includeIdentityChanges - Host-only option accepted for the shared account contract.
+   * @returns an initial snapshot followed by account changes.
+   */
   async* watch(signal: AbortSignal, _includeIdentityChanges = false): AsyncIterable<AccountUpdate> {
     let pending: AccountUpdate['type'] | undefined = 'snapshot'
     let wake: (() => void) | undefined
@@ -527,6 +648,74 @@ export class EnterpriseAccount extends TypertRemoteService {
     })
     void attempt.disposeRoute()
     if (!response.headersSent) response.writeHead(status, responseHeaders(page.headers)).end(page.html)
+  }
+
+  /** Create one direct native login attempt without a served browser route. */
+  private directAttempt(client: AccountClientMetadata): Attempt {
+    const id = brandString<SignInAttemptId>(randomUUID())
+    return {
+      id,
+      nonce: randomBytes(32).toString('base64url'),
+      locale: client.locale,
+      origin: '',
+      controller: new AbortController(),
+      view: {
+        id,
+        phase: 'initializing',
+        expiresAt: Date.now() + this.enterpriseConfig.attemptTimeoutMs,
+      },
+      done: Promise.resolve(),
+      disposeRoute: () => Promise.resolve(),
+    }
+  }
+
+  /** Replace the enterprise route catalog from the authenticated `/models` listing. */
+  private async refreshEnterpriseModels(): Promise<void> {
+    const llm = this.ctx.get('llm') as {
+      discoverModels(
+        settingsNs: string,
+        request: { readonly provider: string },
+        signal?: AbortSignal,
+      ): Promise<ReadonlyArray<{
+        readonly id: string
+        readonly name?: string
+        readonly contextWindow?: number
+        readonly maxTokens?: number
+        readonly inputModalities?: readonly string[]
+      }>>
+    } | undefined
+    const settings = this.ctx.get('settings') as {
+      update(ns: string, patch: object): Promise<void>
+    } | undefined
+    if (llm === undefined || settings === undefined) return
+    try {
+      const models = await llm.discoverModels('llm-pi-ai', { provider: 'enterprise' })
+      const entries = models.map(model => ({
+        id: model.id,
+        name: model.name ?? model.id,
+        ...model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow },
+        ...model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens },
+        ...model.inputModalities === undefined ? {} : {
+          input: model.inputModalities.filter(value => value === 'text' || value === 'image'),
+        },
+      }))
+      await settings.update('llm-pi-ai', { providers: { enterprise: { models: entries } } })
+      const first = models[0]
+      if (first !== undefined) {
+        const agentDefault = this.ctx.get('agentDefaultModel') as {
+          currentSelection(): { readonly provider: string; readonly model: string }
+          saveSelection(next: { readonly provider: string; readonly model: string }): Promise<void>
+        } | undefined
+        const current = agentDefault?.currentSelection()
+        if (agentDefault !== undefined && current !== undefined
+          && (current.provider !== 'enterprise' || !models.some(model => model.id === current.model))) {
+          await agentDefault.saveSelection({ provider: 'enterprise', model: first.id })
+        }
+      }
+    } catch (error) {
+      this.ctx.logger.warn('[enterprise-account] model refresh failed')
+      this.ctx.logger.warn(error)
+    }
   }
 
   private updateAttempt(

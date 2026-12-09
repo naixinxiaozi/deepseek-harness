@@ -8,6 +8,19 @@ import type { WelcomeApi } from '../welcome-api.ts'
 
 type Page = 'entry' | 'key' | 'account'
 
+/** Read the one-shot session-expired notice without letting a closed channel interrupt the form. */
+function readWelcomeNotice(
+  api: WelcomeApi,
+  mounted: { readonly current: boolean },
+  setExpiryNotice: (value: boolean) => void,
+): void {
+  void api.takeNotice().then((notice) => {
+    if (mounted.current && notice === 'session-expired') setExpiryNotice(true)
+  }).catch((_closedChannel: unknown) => {
+    // A closed Welcome IPC channel must not interrupt the sign-in form.
+  })
+}
+
 /**
  * Render the standalone welcome flow using shell-owned operations and localized copy.
  * Clearing the account attempt returns the sign-in status page to the initial choices.
@@ -15,6 +28,97 @@ type Page = 'entry' | 'key' | 'account'
  * @returns welcome pages with fixed bottom actions.
  */
 export function Welcome({ api }: { api: WelcomeApi }) {
+  return api.enterprise ? <EnterpriseWelcome api={api} /> : <OfficialWelcome api={api} />
+}
+
+function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
+  const { messages: m } = api
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [expiryNotice, setExpiryNotice] = useState(false)
+  const mounted = useRef(true)
+  const busyRef = useRef(false)
+
+  useEffect(() => {
+    mounted.current = true
+    document.documentElement.lang = api.id
+    document.title = m.welcomeTitle
+    readWelcomeNotice(api, mounted, setExpiryNotice)
+    const stop = api.onAccountState((state) => {
+      if (state.status === 'signed-out') {
+        if (mounted.current) setExpiryNotice(true)
+      }
+    })
+    return () => { mounted.current = false; stop() }
+  }, [api, m.welcomeTitle])
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busyRef.current) return
+    const user = username.trim()
+    if (user === '' || password === '') {
+      setError(m.welcomeEnterpriseBlank)
+      return
+    }
+    busyRef.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api.submitSignIn(user, password)
+      if (!mounted.current) return
+      if (result.ok) {
+        setPassword('')
+      } else {
+        setError(result.code === 'invalid-credentials' ? m.welcomeEnterpriseInvalidCredentials
+          : result.code === 'network' ? m.welcomeEnterpriseNetwork
+            : result.code === 'protocol' || result.code === 'expired' ? m.welcomeEnterpriseProtocol
+              : m.welcomeEnterpriseUnknown)
+      }
+    } catch {
+      if (mounted.current) setError(m.welcomeEnterpriseUnknown)
+    } finally {
+      busyRef.current = false
+      if (mounted.current) setBusy(false)
+    }
+  }
+
+  const submitDisabled = busy || username.trim() === '' || password === ''
+
+  return <>
+    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={() => { setExpiryNotice(false) }} />}
+    <div className="titlebar" aria-hidden="true" />
+    <main className="welcome" aria-labelledby="welcome-heading">
+      <div className="brand" role="img" aria-label={m.welcomeBrand}>{m.welcomeBrand}</div>
+      <div id="tagline" className="tagline">
+        <h1 id="welcome-heading"><span>{m.welcomeTaglineBefore}</span><em>{m.welcomeTaglineBrand}</em><span>{m.welcomeTaglineAfter}</span></h1>
+        <p id="welcome-description">{m.welcomeDescription}</p>
+      </div>
+      <form id="enterprise-login-form" className="key-form" noValidate onSubmit={(event) => { void submit(event) }} aria-busy={busy}>
+        <header className="key-heading"><h1 id="enterprise-login-title">{m.welcomeEnterpriseTitle}</h1></header>
+        <div className="key-field">
+          <label htmlFor="enterprise-username">{m.welcomeEnterpriseUsername}</label>
+          <input id="enterprise-username" type="text" autoComplete="username" autoCapitalize="off" spellCheck={false} required
+            value={username} disabled={busy} onChange={(event) => { setUsername(event.target.value); setError('') }} />
+        </div>
+        <div className="key-field">
+          <label htmlFor="enterprise-password">{m.welcomeEnterprisePassword}</label>
+          <input id="enterprise-password" type="password" autoComplete="current-password" required
+            value={password} disabled={busy} onChange={(event) => { setPassword(event.target.value); setError('') }} />
+        </div>
+        <p id="enterprise-login-error" className="key-error" role="alert" hidden={error === ''}>{error}</p>
+      </form>
+      <div className="actions">
+        <button id="enterprise-submit" className="primary" type="submit" form="enterprise-login-form" disabled={submitDisabled}>
+          {busy ? m.welcomeEnterpriseSubmitting : m.welcomeSignIn}
+        </button>
+      </div>
+    </main>
+  </>
+}
+
+function OfficialWelcome({ api }: { api: WelcomeApi }) {
   const { messages: m } = api
   const [expiryNotice, setExpiryNotice] = useState(false)
   const [page, setPage] = useState<Page>('entry')
@@ -53,17 +157,10 @@ export function Welcome({ api }: { api: WelcomeApi }) {
     mounted.current = true
     document.documentElement.lang = api.id
     document.title = m.welcomeTitle
-    const takeNotice = (): void => {
-      void api.takeNotice().then((notice) => {
-        if (mounted.current && notice === 'session-expired') setExpiryNotice(true)
-      }).catch((_closedChannel: unknown) => {
-        // A closed Welcome IPC channel must not interrupt the sign-in page.
-      })
-    }
-    takeNotice()
+    readWelcomeNotice(api, mounted, setExpiryNotice)
     const stop = api.onAccountState((state) => {
       revision.current++
-      takeNotice()
+      readWelcomeNotice(api, mounted, setExpiryNotice)
       showAccount(state)
     })
     return () => { mounted.current = false; stop() }

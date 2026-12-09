@@ -7,15 +7,25 @@ import type { EnterpriseAuthConfig } from './config.ts'
 export type { EnterpriseAuthConfig } from './config.ts'
 
 /** Stable enterprise authentication failure mapped to an account sign-in code. */
+/** Optional enterprise authentication failure facts beyond the mapped UI code. */
+interface EnterpriseAuthErrorOptions extends ErrorOptions {
+  /** HTTP status observed at the enterprise login endpoint, when any. */
+  readonly status?: number | undefined
+}
+
 export class EnterpriseAuthError extends HarnessError {
+  /** HTTP status observed at the enterprise login endpoint, when any. */
+  readonly status: number | undefined
+
   /**
    * @param message - Safe diagnostic without credentials or response bodies.
    * @param signInCode - Account UI failure category.
    * @param options - Original error cause, retained only for Host diagnostics.
    */
-  constructor(message: string, readonly signInCode: SignInErrorCode, options?: ErrorOptions) {
+  constructor(message: string, readonly signInCode: SignInErrorCode, options?: EnterpriseAuthErrorOptions) {
     super(message, signInCode, options)
     this.name = 'EnterpriseAuthError'
+    this.status = options?.status
   }
 }
 
@@ -90,7 +100,11 @@ export async function exchangeEnterpriseCredentials(
   if (!response.ok) {
     const signInCode: SignInErrorCode = response.status === 401 || response.status === 403 ? 'network' : 'protocol'
     await response.body?.cancel()
-    throw new EnterpriseAuthError(`enterprise login responded ${String(response.status)}`, signInCode)
+    throw new EnterpriseAuthError(
+      `enterprise login responded ${String(response.status)}`,
+      signInCode,
+      { status: response.status },
+    )
   }
   let payload: unknown
   try {

@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-使用企业用户名和密码登录品牌桌面工作区。Host 提供本地表单，通过 HTTPS 交换密码，并且只在 `ENTERPRISE_LLM_TOKEN` 下保存返回的长期 Token。密码不会持久化。企业服务负责认证时选择本 provider；需要原平台 OAuth 端点时使用官方平台账号 provider。
+使用企业用户名和密码登录品牌桌面工作区。Host 提供本地表单，通过 HTTPS 或测试允许的回环 HTTP 交换密码，并且只在 `ENTERPRISE_LLM_TOKEN` 下保存返回的长期 Token。密码不会持久化。企业服务负责认证时选择本 provider；需要原平台 OAuth 端点时使用官方平台账号 provider。
 
 ## 目录
 
@@ -49,8 +49,8 @@ kind: "package-reference"
 | `productName` | 必需 | Host 登录页显示的产品名 |
 | `loginUrl` | 必需 | 企业 JSON 登录端点 |
 | `logoutUrl` | 缺省 | 可选企业 Token 撤销端点 |
-| `usageUrl` | 必需 | HTTPS 账号用量页面 |
-| `topUpUrl` | 必需 | HTTPS 账号充值页面 |
+| `usageUrl` | 必需 | HTTPS 账号用量页面；回环 HTTP 需要 `allowLoopbackHttp` |
+| `topUpUrl` | 必需 | HTTPS 账号充值页面；回环 HTTP 需要 `allowLoopbackHttp` |
 | `inferenceOrigin` | 必需 | 允许接收 Token 的精确 origin |
 | `usernameField` | `username` | JSON 登录请求的用户名字段 |
 | `passwordField` | `password` | JSON 登录请求的密码字段 |

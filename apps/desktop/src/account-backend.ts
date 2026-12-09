@@ -59,6 +59,13 @@ export interface DesktopAccountBackend {
   state(): Promise<AccountView>
   /** @param client - this window's identity and current language. @returns new or already-running login attempt. */
   start(client: AccountClientMetadata): Promise<AccountView>
+  /**
+   * @param client - this window's identity and current language.
+   * @param username - user-entered enterprise username.
+   * @param password - user-entered enterprise password.
+   * @returns the signed-in account snapshot.
+   */
+  submit(client: AccountClientMetadata, username: string, password: string): Promise<AccountView>
   /** @param id - attempt to cancel. @returns cancellation or completed commit state. */
   cancel(id: SignInAttemptId): Promise<AccountView>
   /** @param client - this window's identity. @returns state after local sign-out. */
@@ -89,6 +96,7 @@ export function desktopAccountBackend(origin: string, invoke: AccountInvoke, coo
   return {
     state: () => call('getState'),
     start: client => call('startSignIn', { client, callbackOrigin: new URL(origin).origin, loginSource: 'desktop' }),
+    submit: (client, username, password) => call('submitSignIn', { client, username, password }),
     cancel: attemptId => call('cancelSignIn', { attemptId }), signOut: client => call('signOut', { client }),
     watch(listener, failed, expired, onAnalyticsEnabledChanged) {
       let closed = false

@@ -10,6 +10,11 @@
 - id: ui-brand-official
   disabled: true
 
+- id: typert-loader
+  config:
+    packages:
+      - '@deepseek-ai/dsh-deepseek-account'
+
 - id: llm-pi-ai
   config:
     providers:

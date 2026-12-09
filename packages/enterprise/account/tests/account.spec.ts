@@ -21,7 +21,7 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()?.()
 })
 
-async function fixture(options: { holdLogin?: boolean } = {}) {
+async function fixture(options: { holdLogin?: boolean; config?: Partial<Config> } = {}) {
   let releaseLogin = (): void => undefined
   let release = Promise.resolve()
   if (options.holdLogin === true) {
@@ -67,6 +67,7 @@ async function fixture(options: { holdLogin?: boolean } = {}) {
     allowLoopbackHttp: true,
     requestTimeoutMs: 2_000,
     attemptTimeoutMs: 5_000,
+    ...options.config,
   }
   const accountPlugin = ctx.plugin(EnterpriseAccount, config)
   await accountPlugin
@@ -97,6 +98,21 @@ async function submit(formUrl: string, password = 'correct horse'): Promise<Resp
 }
 
 describe('EnterpriseAccount', () => {
+  it('permits loopback HTTP account links when explicitly enabled', async () => {
+    const f = await fixture({
+      config: {
+        usageUrl: 'http://127.0.0.1:4000/usage',
+        topUpUrl: 'http://127.0.0.1:4000/top-up',
+      },
+    })
+    await expect(f.account.getState()).resolves.toMatchObject({
+      links: {
+        usageUrl: 'http://127.0.0.1:4000/usage',
+        topUpUrl: 'http://127.0.0.1:4000/top-up',
+      },
+    })
+  })
+
   it('serves the local form and commits the token only after a successful POST', async () => {
     const f = await fixture()
     const started = await f.account.startSignIn(client, f.callbackOrigin, 'desktop')
@@ -119,6 +135,17 @@ describe('EnterpriseAccount', () => {
     await credential?.reject()
     await expect(f.credentials.resolve(ENTERPRISE_LLM_TOKEN)).resolves.toBeUndefined()
     expect(credential?.revoked.aborted).toBe(true)
+  })
+
+  it('submits enterprise credentials directly without a browser route', async () => {
+    const f = await fixture()
+    const submitSignIn = (f.account as unknown as {
+      submitSignIn(client: AccountClientMetadata, username: string, password: string): Promise<ReturnType<typeof f.account.getState>>
+    }).submitSignIn.bind(f.account)
+    const started = await submitSignIn(client, 'alice', 'correct horse')
+    expect(started.status).toBe('credential-stored')
+    expect(started.attempt?.phase).toBe('succeeded')
+    await expect(f.credentials.resolve(ENTERPRISE_LLM_TOKEN)).resolves.toMatchObject({ value: 'token-1' })
   })
 
   it('does not commit a token after cancellation', async () => {

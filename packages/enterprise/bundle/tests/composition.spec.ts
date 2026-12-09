@@ -3,6 +3,8 @@ import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Context } from '@deepseek-ai/cordis'
+import { Peer } from '@deepseek-ai/dsh-client-connection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bootProductionProfile } from '../../../test-support/loader-smoke/tests/fixtures/production-profile.ts'
 
@@ -25,6 +27,69 @@ function openAiChunk(content: string, finishReason: string | null): string {
 }
 
 describe('enterprise model composition', () => {
+  it('loads the base account descriptors for the enterprise account service', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-enterprise-account-rpc-'))
+    roots.push(home)
+    const portPatch = join(home, 'random-port.patch.yml')
+    await writeFile(portPatch, [
+      '- id: webserver',
+      '  config:',
+      '    host: 127.0.0.1',
+      '    port: 0',
+      '',
+    ].join('\n'))
+    vi.stubEnv('DSH_HOME', home)
+    vi.stubEnv('DSH_TELEMETRY_DISABLED', '1')
+    vi.stubEnv('ENTERPRISE_PRODUCT_NAME', 'Northstar Harness')
+    vi.stubEnv('ENTERPRISE_LOGIN_URL', 'http://127.0.0.1:9/login')
+    vi.stubEnv('ENTERPRISE_USAGE_URL', 'http://127.0.0.1:4000/usage')
+    vi.stubEnv('ENTERPRISE_TOP_UP_URL', 'http://127.0.0.1:4000/top-up')
+    vi.stubEnv('ENTERPRISE_INFERENCE_ORIGIN', 'https://services.northstar.example')
+    vi.stubEnv('ENTERPRISE_ALLOW_LOOPBACK_HTTP', '1')
+    vi.stubEnv('ENTERPRISE_MODEL_API', 'openai-completions')
+    vi.stubEnv('ENTERPRISE_MODEL_BASE_URL', 'https://services.northstar.example/v1')
+    vi.stubEnv('ENTERPRISE_DEFAULT_MODEL', 'northstar-chat')
+    vi.stubEnv('ENTERPRISE_MODEL_CATALOG_JSON', JSON.stringify([{
+      id: 'northstar-chat',
+      contextWindow: 131_072,
+      maxTokens: 32_768,
+      input: ['text'],
+    }]))
+    let ctx
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    try {
+      ctx = await bootProductionProfile({
+        binName: 'enterprise-account-rpc',
+        profile: 'web',
+        overlayPaths: [
+          fileURLToPath(new URL('../cordis.patch.yml', import.meta.url)),
+          portPatch,
+        ],
+        prepare: (context) => {
+          context.provide('cmdlineArgs', { get: () => [] })
+          context.provide('appExit', () => undefined)
+          context.provide('appReady', { onReady: () => () => undefined })
+        },
+      })
+      const peer = new Peer(ctx[Context.root], { principal: { kind: 'owner' } })
+      await expect(ctx.typertGateway.invoke({
+        namespace: 'account',
+        method: 'getState',
+        args: {},
+        peer,
+      })).resolves.toMatchObject({
+        status: 'signed-out',
+        links: {
+          usageUrl: 'http://127.0.0.1:4000/usage',
+          topUpUrl: 'http://127.0.0.1:4000/top-up',
+        },
+      })
+    } finally {
+      stdout.mockRestore()
+      await ctx?.fiber.dispose()
+    }
+  }, 30_000)
+
   it('routes one real Loader turn through llm-pi-ai and persists the local Session', async () => {
     const requests: Array<{ authorization: string | undefined; body: unknown }> = []
     const server = createServer((request, response) => {

@@ -3,7 +3,7 @@ import type { AccountView, SignInAttemptId } from '@deepseek-ai/dsh-deepseek-acc
 
 import { contextBridge, ipcRenderer } from 'electron'
 import { resolveDesktopLocale } from './locale.ts'
-import { WELCOME_IPC, type WelcomeApi, type WelcomeNotice, type WelcomeSaveResult } from './welcome-api.ts'
+import { WELCOME_IPC, type WelcomeApi, type WelcomeNotice, type WelcomeSaveResult, type WelcomeSubmitResult } from './welcome-api.ts'
 
 const prefix = '--dsh-welcome-locale='
 const locale = process.argv.find(argument => argument.startsWith(prefix))?.slice(prefix.length)
@@ -11,8 +11,11 @@ if (locale === undefined) throw new Error('desktop welcome: missing window local
 const productPrefix = '--dsh-welcome-product-name='
 const productName = process.argv.find(argument => argument.startsWith(productPrefix))?.slice(productPrefix.length)
   ?? 'DeepSeek Harness'
+const enterprisePrefix = '--dsh-welcome-enterprise='
+const enterprise = process.argv.find(argument => argument.startsWith(enterprisePrefix))?.slice(enterprisePrefix.length) === '1'
 const api: WelcomeApi = {
   ...resolveDesktopLocale(locale, productName),
+  enterprise,
   analytics: async (eventName, attributes) => {
     if (await api.analyticsEnabled()) await ipcRenderer.invoke(WELCOME_IPC.analytics, eventName, attributes)
   },
@@ -21,6 +24,8 @@ const api: WelcomeApi = {
   startSignIn: () => ipcRenderer.invoke(WELCOME_IPC.start) as Promise<AccountView>,
   cancelSignIn: (id: SignInAttemptId) => ipcRenderer.invoke(WELCOME_IPC.cancel, id) as Promise<AccountView>,
   copySignInLink: (id: SignInAttemptId) => ipcRenderer.invoke(WELCOME_IPC.copyLink, id) as Promise<void>,
+  submitSignIn: (username: string, password: string) =>
+    ipcRenderer.invoke(WELCOME_IPC.submit, username, password) as Promise<WelcomeSubmitResult>,
   onAccountState: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, state: AccountView): void =>{  listener(state) }
     ipcRenderer.on(WELCOME_IPC.state, receive)

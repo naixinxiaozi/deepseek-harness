@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Sign users into a branded Desktop workspace with enterprise username and password credentials. The Host serves a local form, exchanges the password over HTTPS, and stores only the returned long-lived token under `ENTERPRISE_LLM_TOKEN`. Passwords never persist. Select this provider when the enterprise service owns authentication; the official platform account provider is the fallback when those exact OAuth endpoints are required.
+Sign users into a branded Desktop workspace with enterprise username and password credentials. The Host serves a local form, exchanges the password over HTTPS or permitted loopback HTTP for tests, and stores only the returned long-lived token under `ENTERPRISE_LLM_TOKEN`. Passwords never persist. Select this provider when the enterprise service owns authentication; the official platform account provider is the fallback when those exact OAuth endpoints are required.
 
 ## Table of Contents
 
@@ -49,8 +49,8 @@ Mount this service in place of `dsh-deepseek-account-platform` and configure the
 | `productName` | required | Product name shown by the Host login page |
 | `loginUrl` | required | Enterprise JSON login endpoint |
 | `logoutUrl` | absent | Optional enterprise token revocation endpoint |
-| `usageUrl` | required | HTTPS account usage page |
-| `topUpUrl` | required | HTTPS account top-up page |
+| `usageUrl` | required | HTTPS account usage page; loopback HTTP requires `allowLoopbackHttp` |
+| `topUpUrl` | required | HTTPS account top-up page; loopback HTTP requires `allowLoopbackHttp` |
 | `inferenceOrigin` | required | Exact origin allowed to receive the token |
 | `usernameField` | `username` | JSON login-request username field |
 | `passwordField` | `password` | JSON login-request password field |

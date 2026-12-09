@@ -13,12 +13,18 @@ export const WELCOME_IPC = {
   start: 'dsh-welcome:start',
   cancel: 'dsh-welcome:cancel',
   copyLink: 'dsh-welcome:copy-link',
+  submit: 'dsh-welcome:submit-sign-in',
   state: 'dsh-welcome:state',
   takeNotice: 'dsh-welcome:take-notice',
 } as const
 
 /** Credential writes return a safe outcome without exposing Host diagnostics. */
 export type WelcomeSaveResult = { readonly ok: true } | { readonly ok: false }
+
+/** Native enterprise username and password outcome. */
+export type WelcomeSubmitResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: 'invalid-credentials' | 'network' | 'protocol' | 'expired' | 'unknown' }
 
 /** One-time notification retained by the main process until Welcome receives it. */
 export type WelcomeNotice = 'session-expired'
@@ -39,6 +45,13 @@ export interface WelcomeOperations {
   cancelSignIn(id: SignInAttemptId): Promise<AccountView>
   /** @param id - current waiting attempt whose authorization URL is copied to the system clipboard. */
   copySignInLink(id: SignInAttemptId): Promise<void>
+  /**
+   * Exchange enterprise username and password directly, without a browser.
+   * @param username - user-entered enterprise username.
+   * @param password - user-entered enterprise password.
+   * @returns a safe outcome for the native login form.
+   */
+  submitSignIn(username: string, password: string): Promise<WelcomeSubmitResult>
 
   /**
    * Store the official provider's key before entering the workspace.
@@ -55,6 +68,8 @@ export interface WelcomeOperations {
 
 /** The renderer receives localized copy, login operations, and safe account snapshots. */
 export type WelcomeApi = DesktopLocale & WelcomeOperations & {
+  /** Whether the running Desktop product uses the enterprise account-only flow. */
+  readonly enterprise: boolean
   /** @param listener - safe account snapshot recipient. @returns subscription disposer. */
   onAccountState(listener: (state: AccountView) => void): () => void
 }

@@ -49,7 +49,7 @@ import { pruneCrashReports, RendererConsoleTail, writeCrashReport, type CrashRep
 import { OperationJournal } from './operation-journal.ts'
 import { runOperationReportJob, type OperationReportJobResult } from './operation-report-job.ts'
 import { openWelcomeWindow } from './welcome-window.ts'
-import { WELCOME_IPC, needsWelcome, type WelcomeNotice } from './welcome-api.ts'
+import { WELCOME_IPC, needsWelcome, type WelcomeNotice, type WelcomeSubmitResult } from './welcome-api.ts'
 import { connectDesktopWelcome, type DesktopWelcomeBackend } from './welcome-backend.ts'
 import { DesktopUpdateJournal } from './update-journal.ts'
 import { DesktopUpdatePreparationError } from './update-error.ts'
@@ -280,6 +280,18 @@ function platformLoginUrl(authorizeUrl: string): string {
   const url = new URL(authorizeUrl)
   url.searchParams.set('theme', nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
   return url.href
+}
+
+/** Map a Host enterprise sign-in failure to the native login form's safe code. */
+function enterpriseSubmitCode(error: unknown): Extract<WelcomeSubmitResult, { readonly ok: false }>['code'] {
+  if (typeof error !== 'object' || error === null) return 'unknown'
+  const candidate = error as { readonly signInCode?: unknown; readonly status?: unknown }
+  if (candidate.signInCode === 'protocol') return 'protocol'
+  if (candidate.signInCode === 'expired') return 'expired'
+  if (candidate.signInCode === 'network') {
+    return candidate.status === 401 || candidate.status === 403 ? 'invalid-credentials' : 'network'
+  }
+  return 'unknown'
 }
 
 function createWindow(preload: string, show = false, primary = false): BrowserWindow {
@@ -1455,6 +1467,16 @@ async function main(): Promise<void> {
           }
           await clipboard.writeText(platformLoginUrl(state.attempt.authorizeUrl))
         },
+        submitSignIn: async (username, password): Promise<WelcomeSubmitResult> => {
+          if (welcomeBackend === undefined) return { ok: false, code: 'unknown' }
+          try {
+            await welcomeBackend.account.submit(desktopClientMetadata(locale.id), username, password)
+            return { ok: true }
+          } catch (error) {
+            const code = enterpriseSubmitCode(error)
+            return { ok: false, code }
+          }
+        },
         saveApiKey: async (apiKey) => {
           if (backend.host === undefined || welcomeBackend === undefined) return { ok: false }
           const saved = await welcomeBackend.save(apiKey)
@@ -1463,7 +1485,7 @@ async function main(): Promise<void> {
           return { ok: true }
         },
         skip: enterWorkspace,
-      }, distribution.product.name)
+      }, distribution.product.name, distribution.kind === 'enterprise')
       const window = welcomeWindow
       window.once('closed', () => {
         void welcomeBackend?.account.state().then((state) => {

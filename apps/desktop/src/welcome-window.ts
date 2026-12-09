@@ -18,6 +18,7 @@ export function welcomeWindowOptions(
   platform: NodeJS.Platform,
   locale: DesktopLocale,
   productName = 'DeepSeek Harness',
+  enterprise = false,
 ): BrowserWindowConstructorOptions {
   return {
     width: 600,
@@ -46,6 +47,7 @@ export function welcomeWindowOptions(
       additionalArguments: [
         `--dsh-welcome-locale=${locale.id}`,
         `--dsh-welcome-product-name=${productName}`,
+        `--dsh-welcome-enterprise=${enterprise ? '1' : '0'}`,
       ],
       nodeIntegration: false,
       contextIsolation: true,
@@ -68,8 +70,9 @@ export async function openWelcomeWindow(
   locale: DesktopLocale,
   operations: WelcomeOperations,
   productName = 'DeepSeek Harness',
+  enterprise = false,
 ): Promise<BrowserWindow> {
-  const options = welcomeWindowOptions(process.platform, locale, productName)
+  const options = welcomeWindowOptions(process.platform, locale, productName, enterprise)
   const window = new BrowserWindow(options)
   disposeActiveHandlers?.()
   let active = true
@@ -78,7 +81,7 @@ export async function openWelcomeWindow(
     active = false
     for (const channel of [
       WELCOME_IPC.analyticsEnabled, WELCOME_IPC.analytics, WELCOME_IPC.takeNotice, WELCOME_IPC.saveApiKey,
-      WELCOME_IPC.skip, WELCOME_IPC.start, WELCOME_IPC.cancel, WELCOME_IPC.copyLink,
+      WELCOME_IPC.skip, WELCOME_IPC.start, WELCOME_IPC.cancel, WELCOME_IPC.copyLink, WELCOME_IPC.submit,
     ]) {
       ipcMain.removeHandler(channel)
     }
@@ -124,6 +127,13 @@ export async function openWelcomeWindow(
     assertSender(event)
     if (typeof id !== 'string') throw new Error('desktop welcome: invalid attempt')
     return operations.copySignInLink(id as SignInAttemptId)
+  })
+  ipcMain.handle(WELCOME_IPC.submit, async (event, username: unknown, password: unknown) => {
+    assertSender(event)
+    if (typeof username !== 'string' || typeof password !== 'string') {
+      throw new Error('desktop welcome: invalid enterprise credentials')
+    }
+    return operations.submitSignIn(username, password)
   })
   window.once('closed', disposeHandlers)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
