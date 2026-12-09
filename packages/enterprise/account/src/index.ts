@@ -15,6 +15,7 @@ import {
   type AccountNotificationBatch,
   type AccountNotificationEvent,
   type AccountNotificationId,
+  type AccountProfile,
   type AccountRequestCredential,
   type AccountUpdate,
   type AccountUserId,
@@ -43,6 +44,8 @@ export const inject = ['credentials', 'webServer']
 
 /** Credential reference consumed by the enterprise `llm-pi-ai` route. */
 export const ENTERPRISE_LLM_TOKEN: CredentialRef = credentialRef('ENTERPRISE_LLM_TOKEN')
+/** Non-secret enterprise display name retained for the account launcher. */
+export const ENTERPRISE_USER_NAME: CredentialRef = credentialRef('ENTERPRISE_USER_NAME')
 
 const MAX_FORM_BYTES = 16 * 1024
 /** Account token request header shared with the DeepSeek account transport. */
@@ -226,12 +229,17 @@ export class EnterpriseAccount extends TypertRemoteService {
   }
 
   /**
-   * Return no enterprise profile details.
+   * Return the signed-in enterprise username as the account display name.
    * @param _client - requesting UI identity, unused by this provider.
-   * @returns null because the enterprise service owns profile presentation.
+   * @returns a ready profile while a username is stored, otherwise null.
    */
-  getProfile(_client: AccountClientMetadata): Promise<AccountDetails['profile'] | null> {
-    return Promise.resolve(null)
+  async getProfile(_client: AccountClientMetadata): Promise<AccountDetails['profile'] | null> {
+    const stored = await this.ctx.credentials.resolve(ENTERPRISE_USER_NAME)
+    if (stored === undefined) return null
+    const name = stored.value
+    if (name === '') return null
+    const profile: AccountProfile = { id: null, name, contact: null }
+    return { status: 'ready', value: profile }
   }
 
   /**
@@ -376,6 +384,7 @@ export class EnterpriseAccount extends TypertRemoteService {
       attempt.controller.signal.throwIfAborted()
       this.updateAttempt(attempt, { phase: 'committing' })
       await this.ctx.credentials.set(ENTERPRISE_LLM_TOKEN, token)
+      await this.ctx.credentials.set(ENTERPRISE_USER_NAME, username)
       await this.refreshEnterpriseModels()
       this.updateAttempt(attempt, { phase: 'succeeded' })
       console.info('[enterprise-account] native submit succeeded', { username })
@@ -439,6 +448,7 @@ export class EnterpriseAccount extends TypertRemoteService {
     this.enterpriseRemoving ??= (async () => {
       const current = await this.ctx.credentials.resolve(ENTERPRISE_LLM_TOKEN)
       await this.ctx.credentials.unset(ENTERPRISE_LLM_TOKEN)
+      await this.ctx.credentials.unset(ENTERPRISE_USER_NAME)
       if (this.enterpriseAttempt !== undefined) {
         this.enterpriseAttempt.controller.abort()
         void this.enterpriseAttempt.disposeRoute()
@@ -491,6 +501,7 @@ export class EnterpriseAccount extends TypertRemoteService {
     const current = await this.ctx.credentials.resolve(ENTERPRISE_LLM_TOKEN)
     if (current?.value !== token) return
     await this.ctx.credentials.unset(ENTERPRISE_LLM_TOKEN)
+    await this.ctx.credentials.unset(ENTERPRISE_USER_NAME)
     this.ctx.emit('deepseek-account/session-expired')
     this.publishSignedOut()
     this.notifyChanged('snapshot')
@@ -639,6 +650,7 @@ export class EnterpriseAccount extends TypertRemoteService {
       attempt.controller.signal.throwIfAborted()
       this.updateAttempt(attempt, { phase: 'committing' })
       await this.ctx.credentials.set(ENTERPRISE_LLM_TOKEN, token)
+      await this.ctx.credentials.set(ENTERPRISE_USER_NAME, username)
       this.updateAttempt(attempt, { phase: 'succeeded' })
       void attempt.disposeRoute()
       response.writeHead(200, {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Welcome } from '../src/client/WelcomePage.tsx'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resolveDesktopLocale } from '../src/locale.ts'
@@ -61,6 +61,17 @@ describe('desktop welcome presentation', () => {
     expect(view.document.querySelector('#sign-in')).toBeNull()
     expect(view.document.querySelector('#api-key')).toBeNull()
     expect(view.document.querySelector('#auth-copy')).toBeNull()
+  })
+
+  it('shows the enterprise invalid-credentials message after a rejected login', async () => {
+    const view = mount('zh-CN', vi.fn<() => Promise<WelcomeNotice | undefined>>().mockResolvedValue(undefined), true)
+    view.api.submitSignIn.mockResolvedValueOnce({ ok: false, code: 'invalid-credentials' })
+    fireEvent.change(view.document.querySelector('#enterprise-username')!, { target: { value: 'andy' } })
+    fireEvent.change(view.document.querySelector('#enterprise-password')!, { target: { value: 'bad' } })
+    fireEvent.submit(view.document.querySelector('form')!)
+    await waitFor(() => {
+      expect(view.document.querySelector('#enterprise-login-error')?.textContent).toBe('用户名或密码不正确。')
+    })
   })
 
   it.each(['zh-CN', 'en'])('renders the %s entry and API-key step', async (language) => {

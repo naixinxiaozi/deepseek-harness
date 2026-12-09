@@ -308,6 +308,10 @@ body {
   line-height: 22px;
 }
 
+#enterprise-login-error {
+  position: static;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

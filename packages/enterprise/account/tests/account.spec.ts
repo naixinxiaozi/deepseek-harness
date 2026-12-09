@@ -147,6 +147,10 @@ describe('EnterpriseAccount', () => {
       status: 'credential-stored',
       attempt: { phase: 'succeeded' },
     })
+    await expect(f.account.getProfile(client)).resolves.toMatchObject({
+      status: 'ready',
+      value: { id: null, name: 'alice', contact: null },
+    })
     await expect(f.credentials.resolve(ENTERPRISE_LLM_TOKEN)).resolves.toMatchObject({ value: 'token-1' })
   })
 
