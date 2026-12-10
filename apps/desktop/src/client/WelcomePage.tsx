@@ -62,16 +62,13 @@ function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
       setError(m.welcomeEnterpriseBlank)
       return
     }
-    console.info('[desktop-welcome] enterprise submit start', {
-      username: user,
-      passwordLength: password.length,
-    })
+    console.info('[desktop-welcome] enterprise submit start', { username: user })
     busyRef.current = true
     setBusy(true)
     setError('')
     try {
       const result = await api.submitSignIn(user, password)
-      console.info('[desktop-welcome] enterprise submit ok?: ', result.ok)
+      console.info('[desktop-welcome] enterprise submit ok?: ')
       if (!mounted.current) return
       if (result.ok) {
         setPassword('')
