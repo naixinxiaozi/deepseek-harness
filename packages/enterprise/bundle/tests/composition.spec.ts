@@ -161,6 +161,10 @@ describe('enterprise model composition', () => {
         },
       })
       const peer = new Peer(ctx[Context.root], { principal: { kind: 'owner' } })
+      const modelUpdates: string[] = []
+      const modelCatalogs: Array<{ provider: string; models: readonly unknown[] }> = []
+      ctx.on('llm/models-updated', (provider: string) => { modelUpdates.push(provider) })
+      ctx.on('llm-pi-ai/provider-models', (provider, models) => { modelCatalogs.push({ provider, models }) })
       await expect(ctx.typertGateway.invoke({
         namespace: 'account',
         method: 'submitSignIn',
@@ -187,6 +191,16 @@ describe('enterprise model composition', () => {
         args: {},
         peer,
       })).resolves.toMatchObject({ status: 'credential-stored', attempt: { phase: 'succeeded' } })
+      await vi.waitFor(() => {
+        expect(modelCatalogs).toContainEqual({
+          provider: 'enterprise',
+          models: [{ id: 'native-model', name: 'native-model' }],
+        })
+        expect(modelUpdates).toContain('enterprise')
+      })
+      await expect(ctx.llm.listModels('enterprise')).resolves.toEqual([
+        expect.objectContaining({ provider: 'enterprise', id: 'native-model' }),
+      ])
     } finally {
       stdout.mockRestore()
       await ctx?.fiber.dispose()

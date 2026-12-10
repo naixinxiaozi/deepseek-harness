@@ -46,6 +46,8 @@
         allowLoopbackHttp: !!js process.env.ENTERPRISE_ALLOW_LOOPBACK_HTTP === '1'
         requestTimeoutMs: !!js Number(process.env.ENTERPRISE_REQUEST_TIMEOUT_MS || '30000')
         attemptTimeoutMs: !!js Number(process.env.ENTERPRISE_ATTEMPT_TIMEOUT_MS || '600000')
+        modelBaseUrl: !!js process.env.ENTERPRISE_MODEL_BASE_URL || 'https://services.invalid/v1'
+        modelApi: !!js process.env.ENTERPRISE_MODEL_API || 'openai-completions'
 
     - id: ui-brand-enterprise
       name: '@dsh-enterprise/dsh-enterprise-ui-brand'

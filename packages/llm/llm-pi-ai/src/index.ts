@@ -70,7 +70,7 @@ import { PiAiAdapter } from './adapter.ts'
 import { authContextFrom, credentialStoreFrom } from './auth.ts'
 import { catalogProvider, catalogProviderIds } from './catalog.ts'
 import { assertServiceable, Config, resolveProfiles } from './config.ts'
-import type { ResolvedPiAiProviderProfile } from './config.ts'
+import type { PiAiModelProfile, PiAiProviderProfile, ResolvedPiAiProviderProfile } from './config.ts'
 import { discoverModels } from './discovery.ts'
 import type { StoredModelDiscoveryProfile } from './discovery.ts'
 import { registerPiAiFlows } from './login.ts'
@@ -113,6 +113,14 @@ declare module '@deepseek-ai/cordis' {
      * @returns headers passed to pi-ai after Harness attribution is applied.
      */
     'llm-pi-ai/request-headers'(request: PiAiRequestHeaderContext, headers: Headers, next: () => Headers): Headers
+    /**
+     * Replace one configured route's live model catalog without rewriting the
+     * profile. Consumers re-read `llm.listModels()` after this event.
+     * @mode emit
+     * @param provider - configured route whose selectable models are replaced.
+     * @param models - complete live catalog for that route.
+     */
+    'llm-pi-ai/provider-models'(provider: string, models: readonly PiAiModelProfile[]): void
   }
 }
 
@@ -177,7 +185,10 @@ export function apply(ctx: Context, config: Config): void {
   ctx.inject(['settings'], (child) => { child.effect(() => child.settings.configure({ auto: false }, ctx.fiber)) })
   const settingsNs = ctx.fiber.entry?.options.id ?? NS
   let lastRaw: ReturnType<Config['providers']['get']> | undefined
+  let lastDynamicRevision = -1
+  let dynamicRevision = 0
   let memoized: ReadonlyMap<string, ResolvedPiAiProviderProfile> | undefined
+  const dynamicModels = new Map<string, readonly PiAiModelProfile[]>()
   /**
    * The resolved profiles for the current configuration, memoized by the raw
    * snapshot's identity — which is also what makes the adapter's own snapshot
@@ -189,13 +200,25 @@ export function apply(ctx: Context, config: Config): void {
    */
   const profiles = (): ReadonlyMap<string, ResolvedPiAiProviderProfile> => {
     const raw = config.providers.get()
-    if (raw === lastRaw && memoized !== undefined) return memoized
-    const next = resolveProfiles(structuredClone(raw) as import('./config.ts').Options['providers'], 'deferred')
+    if (raw === lastRaw && dynamicRevision === lastDynamicRevision && memoized !== undefined) return memoized
+    const nextRaw = structuredClone(raw) as Record<string, PiAiProviderProfile>
+    for (const [provider, models] of dynamicModels) {
+      const profile = nextRaw[provider]
+      if (profile === undefined) continue
+      nextRaw[provider] = { ...profile, models: [...models] }
+    }
+    const next = resolveProfiles(nextRaw, 'deferred')
     lastRaw = raw
+    lastDynamicRevision = dynamicRevision
     memoized = next
     return next
   }
   profiles()
+  ctx.on('llm-pi-ai/provider-models', (provider, models) => {
+    dynamicModels.set(provider, models.map(model => structuredClone(model)))
+    dynamicRevision++
+    ctx.emit('llm/models-updated', provider)
+  })
   ctx.on('internal/config', (fiber, next) => {
     const raw: unknown = next()
     if (fiber !== ctx.fiber) return raw

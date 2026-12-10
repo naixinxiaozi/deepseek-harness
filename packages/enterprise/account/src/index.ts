@@ -32,6 +32,27 @@ import { EnterpriseAuthError, exchangeEnterpriseCredentials, revokeEnterpriseTok
 import { renderEnterpriseLoginPage } from './login-page.ts'
 import type { EnterpriseSignInResult } from './types.ts'
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Replace one configured pi-ai provider's live model catalog.
+     * @mode emit
+     * @param provider - configured provider route.
+     * @param models - complete live model catalog.
+     */
+    'llm-pi-ai/provider-models'(
+      provider: string,
+      models: readonly {
+        readonly id: string
+        readonly name?: string
+        readonly contextWindow?: number
+        readonly maxTokens?: number
+        readonly input?: readonly ('text' | 'image')[]
+      }[],
+    ): void
+  }
+}
+
 export { EnterpriseAuthError } from './protocol.ts'
 export { renderEnterpriseLoginPage } from './login-page.ts'
 export type { EnterpriseAuthConfig } from './config.ts'
@@ -77,6 +98,10 @@ export interface Config {
   readonly requestTimeoutMs: number
   /** Maximum lifetime of one browser login attempt. */
   readonly attemptTimeoutMs: number
+  /** OpenAI-compatible model listing base URL. */
+  readonly modelBaseUrl?: string
+  /** Wire protocol used by the model listing endpoint. */
+  readonly modelApi?: 'openai-completions' | 'openai-responses'
 }
 
 /** Runtime schema for enterprise account configuration. */
@@ -93,6 +118,8 @@ export const Config: z<Config> = z.object({
   allowLoopbackHttp: z.boolean().default(false),
   requestTimeoutMs: z.number().min(1).max(120_000).default(30_000),
   attemptTimeoutMs: z.number().min(1).max(3_600_000).default(600_000),
+  modelBaseUrl: z.string().default('https://services.invalid/v1'),
+  modelApi: z.union([z.const('openai-completions'), z.const('openai-responses')]).default('openai-completions'),
 })
 
 interface Attempt {
@@ -200,6 +227,17 @@ export class EnterpriseAccount extends TypertRemoteService {
           }
         }
       })
+    })
+    ctx.inject(['llm'], (scope) => {
+      scope.effect(() => {
+        void this.refreshEnterpriseModelsIfSignedIn().catch((error: unknown) => {
+          console.warn('[enterprise-account] startup model refresh failed', {
+            name: error instanceof Error ? error.name : typeof error,
+            message: error instanceof Error ? error.message : 'non-Error rejection',
+          })
+        })
+        return () => undefined
+      }, 'enterprise account model refresh')
     })
     ctx.effect(() => async () => {
       this.enterpriseClosed = true
@@ -385,9 +423,9 @@ export class EnterpriseAccount extends TypertRemoteService {
       this.updateAttempt(attempt, { phase: 'committing' })
       await this.ctx.credentials.set(ENTERPRISE_LLM_TOKEN, token)
       await this.ctx.credentials.set(ENTERPRISE_USER_NAME, username)
-      await this.refreshEnterpriseModels()
       this.updateAttempt(attempt, { phase: 'succeeded' })
       console.info('[enterprise-account] native submit succeeded', { username })
+      setTimeout(() => { void this.refreshEnterpriseModels() }, 0)
       return { ok: true }
     } catch (error) {
       if (attempt.controller.signal.aborted) {
@@ -710,11 +748,23 @@ export class EnterpriseAccount extends TypertRemoteService {
   }
 
   /** Replace the enterprise route catalog from the authenticated `/models` listing. */
+  private async refreshEnterpriseModelsIfSignedIn(): Promise<void> {
+    const info = await this.ctx.credentials.describe(ENTERPRISE_LLM_TOKEN)
+    if (!info.configured || this.enterpriseClosed) return
+    await this.refreshEnterpriseModels()
+  }
+
+  /** Replace the enterprise route catalog from the authenticated `/models` listing. */
   private async refreshEnterpriseModels(): Promise<void> {
+    if (this.enterpriseClosed) return
     const llm = this.ctx.get('llm') as {
       discoverModels(
         settingsNs: string,
-        request: { readonly provider: string },
+        request: {
+          readonly provider: string
+          readonly baseURL?: string
+          readonly api?: string
+        },
         signal?: AbortSignal,
       ): Promise<ReadonlyArray<{
         readonly id: string
@@ -724,13 +774,19 @@ export class EnterpriseAccount extends TypertRemoteService {
         readonly inputModalities?: readonly string[]
       }>>
     } | undefined
-    const settings = this.ctx.get('settings') as {
-      update(ns: string, patch: object): Promise<void>
-    } | undefined
-    if (llm === undefined || settings === undefined) return
+    if (llm === undefined) return
     try {
-      console.info('[enterprise-account] model refresh start', { provider: 'enterprise', settingsNs: 'llm-pi-ai' })
-      const models = await llm.discoverModels('llm-pi-ai', { provider: 'enterprise' })
+      console.info('[enterprise-account] model refresh start', {
+        provider: 'enterprise',
+        settingsNs: 'llm-pi-ai',
+        baseURL: this.enterpriseConfig.modelBaseUrl,
+      })
+      const models = await llm.discoverModels('llm-pi-ai', {
+        provider: 'enterprise',
+        ...this.enterpriseConfig.modelBaseUrl === undefined ? {} : { baseURL: this.enterpriseConfig.modelBaseUrl },
+        ...this.enterpriseConfig.modelApi === undefined ? {} : { api: this.enterpriseConfig.modelApi },
+      })
+      console.info('[enterprise-account] models discovered', models.map(model => model.id))
       const entries = models.map(model => ({
         id: model.id,
         name: model.name ?? model.id,
@@ -740,27 +796,13 @@ export class EnterpriseAccount extends TypertRemoteService {
           input: model.inputModalities.filter(value => value === 'text' || value === 'image'),
         },
       }))
-      await settings.update('llm-pi-ai', { providers: { enterprise: { models: entries } } })
+      console.info('[enterprise-account] live model catalog update', { provider: 'enterprise', models: models.map(model => model.id) })
+      this.ctx.emit('llm-pi-ai/provider-models', 'enterprise', entries)
+      this.ctx.emit('llm/models-updated', 'enterprise')
       console.info('[enterprise-account] model refresh succeeded', {
         provider: 'enterprise',
         models: models.map(model => model.id),
       })
-      const first = models[0]
-      if (first !== undefined) {
-        const agentDefault = this.ctx.get('agentDefaultModel') as {
-          currentSelection(): { readonly provider: string; readonly model: string }
-          saveSelection(next: { readonly provider: string; readonly model: string }): Promise<void>
-        } | undefined
-        const current = agentDefault?.currentSelection()
-        if (agentDefault !== undefined && current !== undefined
-          && (current.provider !== 'enterprise' || !models.some(model => model.id === current.model))) {
-          await agentDefault.saveSelection({ provider: 'enterprise', model: first.id })
-          console.info('[enterprise-account] default model updated', {
-            previous: current.model,
-            model: first.id,
-          })
-        }
-      }
     } catch (error) {
       this.ctx.logger.warn('[enterprise-account] model refresh failed')
       this.ctx.logger.warn(error)
