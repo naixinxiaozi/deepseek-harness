@@ -43,13 +43,13 @@ export function EnterpriseBrandName() {
 
 /**
  * Render the product initial before the blank-session headline.
- * @param props - Requested square edge and host geometry class.
+ * @param props - Requested square edge.
  * @returns Product initial in the hero tile.
  */
-export function EnterpriseHeroMark({ size, className }: HeroBrandMarkOwnerProps) {
+export function EnterpriseHeroMark({ size }: HeroBrandMarkOwnerProps) {
   return (
     <span
-      className={[css.mark, css.heroMark, className].filter(Boolean).join(' ')}
+      className={`${css.mark} ${css.heroMark}`}
       style={{ width: size, height: size, fontSize: Math.max(12, size * 0.5) }}
     >
       {initial(productName())}

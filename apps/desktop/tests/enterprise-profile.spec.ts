@@ -16,6 +16,7 @@ describe('desktop enterprise profile', () => {
     expect(desktopProfileBundles(officialDesktopDistribution)).toEqual([
       '@deepseek-ai/dsh-base',
       '@deepseek-ai/dsh-web-app',
+      '@deepseek-ai/dsh-desktop-host',
     ])
   })
 
@@ -23,6 +24,7 @@ describe('desktop enterprise profile', () => {
     expect(desktopProfileBundles(enterprise)).toEqual([
       '@deepseek-ai/dsh-base',
       '@deepseek-ai/dsh-web-app',
+      '@deepseek-ai/dsh-desktop-host',
       '@dsh-enterprise/dsh-enterprise',
     ])
   })

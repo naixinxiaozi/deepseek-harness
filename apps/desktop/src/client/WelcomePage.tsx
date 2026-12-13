@@ -1,8 +1,8 @@
 /** Desktop welcome presentation; account and credential operations stay in the preload. */
-import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
-import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/Toast.tsx'
-import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/StateDot.tsx'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { FormEvent, SyntheticEvent } from 'react'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Toast.tsx'
+import { StateDot } from '@deepseek-ai/dsh-client-ui-primitives/src/client/StateDot.tsx'
 import type { AccountView } from '@deepseek-ai/dsh-deepseek-account/types'
 import type { WelcomeApi } from '../welcome-api.ts'
 
@@ -40,6 +40,7 @@ function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
   const [expiryNotice, setExpiryNotice] = useState(false)
   const mounted = useRef(true)
   const busyRef = useRef(false)
+  const dismissExpiryNotice = useCallback(() => { setExpiryNotice(false) }, [])
 
   useEffect(() => {
     mounted.current = true
@@ -89,7 +90,7 @@ function EnterpriseWelcome({ api }: { api: WelcomeApi }) {
   const submitDisabled = busy || username.trim() === '' || password === ''
 
   return <>
-    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={() => { setExpiryNotice(false) }} />}
+    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={dismissExpiryNotice} />}
     <div className="titlebar" aria-hidden="true" />
     <main className="welcome" aria-labelledby="welcome-heading">
       <div className="brand" role="img" aria-label={m.welcomeBrand}>{m.welcomeBrand}</div>
@@ -182,7 +183,7 @@ function OfficialWelcome({ api }: { api: WelcomeApi }) {
     return () => { clearTimeout(timer) }
   }, [copyFeedback])
 
-  async function saveKey(event: FormEvent) {
+  async function saveKey(event: SyntheticEvent) {
     event.preventDefault()
     if (busyRef.current) return
     void api.analytics?.('api_key_save_click', {})
@@ -268,9 +269,10 @@ function OfficialWelcome({ api }: { api: WelcomeApi }) {
     : waiting ? m.welcomeAuthWaiting : phase === 'expired' ? m.welcomeAuthExpired
       : phase === 'failed' ? m.welcomeAuthFailed : m.welcomeAuthExchanging
   const heading = page === 'entry' ? 'welcome-heading' : page === 'key' ? 'key-title' : 'auth-status'
+  const dismissExpiry = useCallback((): void => { setExpiryNotice(false) }, [])
 
   return <>
-    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={() => { setExpiryNotice(false) }} />}
+    {expiryNotice && <Toast text={m.welcomeSessionExpired} onDone={dismissExpiry} />}
     <div className="titlebar" aria-hidden="true" />
     <main className="welcome" aria-labelledby={heading}>
       <div className="brand" role="img" aria-label={m.welcomeBrand}>{m.welcomeBrand}</div>
